@@ -1,74 +1,94 @@
 #include <stdio.h>
 #include "pico/stdlib.h"
-#include "Servo.h"
-
-#define BASE_SERVO_PIN 1
-#define ARM_SERVO_PIN 17
-#define GRIP_SERVO_PIN 18
+#include "servo.h"
 
 int main()
 {
     stdio_init_all();
-    printf("=== Multi-Servo Control Example ===\n");
+    sleep_ms(2000); // Wait for serial
 
-    // Create and initialize servo instances
-    Servo base_servo, arm_servo, grip_servo;
+    printf("=== Universal Servo Test ===\n\n");
 
-    // Initialize servos with different pulse ranges if needed
-    servo_init(&base_servo, BASE_SERVO_PIN, 1000, 2000); // Standard servo
-    servo_init(&arm_servo, ARM_SERVO_PIN, 500, 2500);   // Extended range servo
-    servo_init(&grip_servo, GRIP_SERVO_PIN, 1000, 2000); // Standard servo
+    // Test with different servo types
+    Servo servo1, servo2, servo3;
 
-    sleep_ms(1000); // Wait for servos to initialize
-
-    // Example 1: Individual control
-    printf("\nMoving base servo to 45 degrees...\n");
-    servo_set_angle(&base_servo, 45.0);
+    printf("1. Testing with SERVO_STANDARD (1000-2000μs)\n");
+    servo_init(&servo1, 16, SERVO_STANDARD);
+    servo_set_angle(&servo1, 0);
+    sleep_ms(1000);
+    servo_set_angle(&servo1, 180);
+    sleep_ms(1000);
+    servo_set_angle(&servo1, 90);
     sleep_ms(1000);
 
-    printf("Current base angle: %.1f degrees\n", servo_get_current_angle(&base_servo));
-
-    // Example 2: Sequence of movements
-    printf("\nPerforming arm sequence...\n");
-    servo_set_angle(&arm_servo, 0);
-    sleep_ms(500);
-    servo_set_angle(&arm_servo, 90);
-    sleep_ms(500);
-    servo_set_angle(&arm_servo, 180);
-    sleep_ms(500);
-
-    // Example 3: Sweep motion
-    printf("\nSweeping grip servo...\n");
-    servo_sweep(&grip_servo, 0, 180, 5, 50);
-    servo_sweep(&grip_servo, 180, 0, 5, 50);
-
-    // Example 4: Direct pulse control
-    printf("\nUsing direct pulse control...\n");
-    servo_set_pulse(&base_servo, 1500); // 1.5ms pulse (middle)
-    sleep_ms(1000);
-
-    // Example 5: Smooth coordinated movement
-    printf("\nCoordinated movement...\n");
-    for (float pos = 0; pos <= 180; pos += 2)
+    printf("\n2. Testing with SERVO_SG90 (500-2500μs)\n");
+    servo_init(&servo2, 17, SERVO_SG90);
+    for (int i = 0; i <= 180; i += 45)
     {
-        servo_set_angle(&base_servo, pos);
-        servo_set_angle(&arm_servo, 180 - pos); // Opposite direction
-        servo_set_angle(&grip_servo, pos / 2);  // Half the movement
-        sleep_ms(30);
+        printf("  Setting angle: %d°\n", i);
+        servo_set_angle(&servo2, i);
+        sleep_ms(500);
     }
 
-    // Return to neutral positions
-    printf("\nReturning to neutral positions...\n");
-    servo_set_angle(&base_servo, 90);
-    servo_set_angle(&arm_servo, 90);
-    servo_set_angle(&grip_servo, 90);
+    printf("\n3. Testing with custom range (for your TD-8120MG)\n");
+    servo_init_custom(&servo3, 18, 600, 2400, 1500);
 
-    printf("\nDemo complete!\n");
+    // Test pulse width directly
+    printf("  Testing pulse widths:\n");
+    int test_pulses[] = {600, 900, 1200, 1500, 1800, 2100, 2400, 1500};
+    for (int i = 0; i < 8; i++)
+    {
+        printf("    Pulse: %dμs\n", test_pulses[i]);
+        servo_set_pulse_width(&servo3, test_pulses[i]);
+        sleep_ms(500);
+    }
+
+    printf("\n4. Finding your servo's range:\n");
+    printf("   This will help you calibrate any servo\n");
+
+    Servo test_servo;
+    servo_init_custom(&test_servo, 19, 400, 2600, 1500); // Wide safe range
+
+    // Find minimum pulse (0 degrees)
+    printf("   Finding 0° position...\n");
+    for (int pulse = 400; pulse <= 1200; pulse += 50)
+    {
+        printf("    Trying %dμs\n", pulse);
+        servo_set_pulse_width(&test_servo, pulse);
+        sleep_ms(500);
+    }
+
+    printf("   What pulse width gives you 0°? ");
+    // Note this value for your servo
+
+    // Find maximum pulse (180 degrees)
+    printf("   Finding 180° position...\n");
+    for (int pulse = 1800; pulse <= 2600; pulse += 50)
+    {
+        printf("    Trying %dμs\n", pulse);
+        servo_set_pulse_width(&test_servo, pulse);
+        sleep_ms(500);
+    }
+    printf("   What pulse width gives you 180°? ");
+    // Note this value
+
+    printf("\n=== Calibration Complete ===\n");
+    printf("Use servo_init_custom() with your found values:\n");
+    printf("servo_init_custom(&my_servo, pin, YOUR_MIN, YOUR_MAX, (YOUR_MIN+YOUR_MAX)/2);\n");
 
     while (true)
     {
-        // Your main loop here
-        sleep_ms(1000);
+        // Demo mode
+        static float angle = 0;
+        angle += 0.5f;
+        if (angle > 180)
+            angle = 0;
+
+        servo_set_angle(&servo1, angle);
+        servo_set_angle(&servo2, 180 - angle);
+        servo_set_angle(&servo3, angle * 0.5f);
+
+        sleep_ms(20);
     }
 
     return 0;

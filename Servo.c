@@ -1,110 +1,213 @@
 #include "servo.h"
 #include <stdio.h>
+#include <math.h>
 
-// Constants
-#define PWM_CLOCK_FREQ 125000000                  // 125 MHz
-#define PWM_WRAP 20000                            // 20ms period for 50Hz servo frequency
-#define US_TO_LEVEL(us) ((us * PWM_WRAP) / 20000) // Convert microseconds to PWM level
+// PWM Configuration for 50Hz
+#define PWM_TARGET_FREQ 50.0f       // 50Hz standard servo frequency
+#define SYS_CLOCK_FREQ 125000000.0f // 125MHz system clock
+// Wrap value is the period of the PWM signal in clock cycles. For 50Hz, period = 1/50s = 20ms = 20000μs
+// Calculate wrap value for 50Hz: wrap = (sys_clock / (divider * target_freq)) - 1
+#define PWM_WRAP_VALUE 25000        // 20ms = 25000 cycles at 1.25MHz
 
-void servo_init(Servo *servo, uint gpio_pin, uint16_t min_pulse, uint16_t max_pulse)
+// Pre-calculated clock divider for 50Hz
+#define CLOCK_DIVIDER 100.0f // 125MHz / 100 = 1.25MHz
+
+static uint16_t angle_to_pulse_width(Servo *servo, float angle)
 {
-    // Initialize servo struct
-    servo->gpio_pin = gpio_pin;
-    servo->min_pulse = min_pulse;
-    servo->max_pulse = max_pulse;
-    servo->current_angle = -1; // Indicates uninitialized
+    // Convert angle (0-180) to pulse width in microseconds
+    if (angle < 0.0f)
+        angle = 0.0f;
+    if (angle > 180.0f)
+        angle = 180.0f;
 
-    // Configure GPIO for PWM
-    gpio_set_function(gpio_pin, GPIO_FUNC_PWM);
+    return servo->min_pulse_us +
+           (uint16_t)((angle / 180.0f) * (servo->max_pulse_us - servo->min_pulse_us));
+}
+
+static uint16_t pulse_width_to_level(uint16_t pulse_us)
+{
+    // Convert microseconds to PWM duty
+    // At 1.25MHz clock, 1μs = 1.25 cycles
+    // So for 50Hz (20000μs period), duty = (pulse_us * 1.25)
+    float duty = pulse_us * (SYS_CLOCK_FREQ / (CLOCK_DIVIDER * 1000000.0f));
+    return (uint16_t)duty;
+}
+
+static void configure_pwm(Servo *servo)
+{
+    // Configure PWM for standard 50Hz servo frequency
+
+    // Set GPIO function
+    gpio_set_function(servo->gpio_pin, GPIO_FUNC_PWM);
 
     // Get PWM slice and channel
-    servo->pwm_slice = pwm_gpio_to_slice_num(gpio_pin);
-    servo->pwm_channel = pwm_gpio_to_channel(gpio_pin);
+    servo->pwm_slice = pwm_gpio_to_slice_num(servo->gpio_pin);
+    servo->pwm_channel = pwm_gpio_to_channel(servo->gpio_pin);
 
-    // Configure PWM
+    // Get default config and modify for servos
     pwm_config config = pwm_get_default_config();
-    pwm_config_set_wrap(&config, PWM_WRAP);
-    pwm_config_set_clkdiv(&config, 1.0f); // No clock division
+
+    // Set clock divider for 50Hz frequency
+    // Calculation: 125MHz / (divider * (wrap + 1)) = 50Hz
+    // We'll use divider=100, wrap=24999 for exact 50Hz
+    pwm_config_set_clkdiv(&config, CLOCK_DIVIDER);
+    pwm_config_set_wrap(&config, PWM_WRAP_VALUE - 1);
+
+    // Initialize PWM
     pwm_init(servo->pwm_slice, &config, true);
 
-    // Set initial position to middle
-    servo_set_angle(servo, 90.0);
-
-    printf("Servo initialized on GPIO %d (Slice %d, Channel %d)\n",
-           gpio_pin, servo->pwm_slice, servo->pwm_channel);
+    servo->is_attached = true;
 }
 
-void servo_set_angle(Servo *servo, float angle)
+void servo_init(Servo *servo, uint gpio_pin, ServoType type)
 {
-    // Clamp angle between 0 and 180 degrees
-    if (angle < 0)
-        angle = 0;
-    if (angle > 180)
-        angle = 180;
+    // Set defaults based on servo type
+    servo->type = type;
+    servo->gpio_pin = gpio_pin;
+    servo->current_angle = 90.0f;
+    servo->is_attached = false;
 
-    // Calculate pulse width in microseconds
-    uint16_t pulse_width = servo->min_pulse +
-                           (angle / 180.0) * (servo->max_pulse - servo->min_pulse);
+    switch (type)
+    {
+    case SERVO_SG90:
+        servo->min_pulse_us = 500;
+        servo->max_pulse_us = 2500;
+        servo->neutral_pulse_us = 1500;
+        break;
+    case SERVO_DIGITAL:
+        servo->min_pulse_us = 500;
+        servo->max_pulse_us = 2500;
+        servo->neutral_pulse_us = 1500;
+        break;
+    case SERVO_EXTENDED:
+        servo->min_pulse_us = 600;
+        servo->max_pulse_us = 2400;
+        servo->neutral_pulse_us = 1500;
+        break;
+    case SERVO_CUSTOM:
+        // Will be set by servo_init_custom
+        return;
+    case SERVO_STANDARD:
+    default:
+        servo->min_pulse_us = 1000;
+        servo->max_pulse_us = 2000;
+        servo->neutral_pulse_us = 1500;
+        break;
+    }
 
-    // Convert to PWM level and set
-    uint16_t level = US_TO_LEVEL(pulse_width);
-    pwm_set_chan_level(servo->pwm_slice, servo->pwm_channel, level);
-
-    // Store current angle
-    servo->current_angle = angle;
+    servo_attach(servo);
 }
 
-void servo_set_pulse(Servo *servo, uint16_t pulse_width_us)
+void servo_init_custom(Servo *servo, uint gpio_pin, uint16_t min_pulse_us,
+                       uint16_t max_pulse_us, uint16_t neutral_pulse_us)
 {
-    // Directly set pulse width in microseconds
-    if (pulse_width_us < servo->min_pulse)
-        pulse_width_us = servo->min_pulse;
-    if (pulse_width_us > servo->max_pulse)
-        pulse_width_us = servo->max_pulse;
+    servo->type = SERVO_CUSTOM;
+    servo->gpio_pin = gpio_pin;
+    servo->min_pulse_us = min_pulse_us;
+    servo->max_pulse_us = max_pulse_us;
+    servo->neutral_pulse_us = neutral_pulse_us;
+    servo->current_angle = 90.0f;
+    servo->is_attached = false;
 
-    // Convert to PWM level and set
-    uint16_t level = US_TO_LEVEL(pulse_width_us);
-    pwm_set_chan_level(servo->pwm_slice, servo->pwm_channel, level);
-
-    // Calculate and store approximate angle
-    servo->current_angle = ((float)(pulse_width_us - servo->min_pulse) /
-                            (servo->max_pulse - servo->min_pulse)) *
-                           180.0;
+    servo_attach(servo);
 }
 
-float servo_get_current_angle(Servo *servo)
+void servo_attach(Servo *servo)
 {
-    return servo->current_angle;
+    if (!servo->is_attached)
+    {
+        configure_pwm(servo);
+
+        // Set to neutral position
+        servo_set_pulse_width(servo, servo->neutral_pulse_us);
+
+        printf("Servo attached to GPIO %d\n", servo->gpio_pin);
+        printf("Type: %d, Pulse range: %d-%d μs, Neutral: %d μs\n",
+               servo->type, servo->min_pulse_us, servo->max_pulse_us,
+               servo->neutral_pulse_us);
+    }
 }
 
 void servo_detach(Servo *servo)
 {
-    // Disable PWM output (set duty cycle to 0)
-    pwm_set_chan_level(servo->pwm_slice, servo->pwm_channel, 0);
-    printf("Servo on GPIO %d detached\n", servo->gpio_pin);
+    if (servo->is_attached)
+    {
+        pwm_set_chan_level(servo->pwm_slice, servo->pwm_channel, 0);
+        servo->is_attached = false;
+        printf("Servo detached from GPIO %d\n", servo->gpio_pin);
+    }
 }
 
-void servo_sweep(Servo *servo, float start_angle, float end_angle, float step, uint delay_ms)
+void servo_set_angle(Servo *servo, float angle)
 {
-    if (step == 0)
+    if (!servo->is_attached)
         return;
 
-    if (start_angle < end_angle)
-    {
-        // Forward sweep
-        for (float angle = start_angle; angle <= end_angle; angle += step)
-        {
-            servo_set_angle(servo, angle);
-            sleep_ms(delay_ms);
-        }
-    }
-    else
-    {
-        // Reverse sweep
-        for (float angle = start_angle; angle >= end_angle; angle -= step)
-        {
-            servo_set_angle(servo, angle);
-            sleep_ms(delay_ms);
-        }
-    }
+    servo->current_angle = angle;
+    uint16_t pulse_us = angle_to_pulse_width(servo, angle);
+    servo_set_microseconds(servo, pulse_us);
+}
+
+void servo_set_angle_rad(Servo *servo, float angle_rad)
+{
+    // Convert radians to degrees (0-180 range)
+    float angle_deg = angle_rad * (180.0f / M_PI);
+    servo_set_angle(servo, angle_deg);
+}
+
+void servo_set_pulse_width(Servo *servo, uint16_t pulse_width_us)
+{
+    if (!servo->is_attached)
+        return;
+
+    // Clamp to safe range with some margin
+    uint16_t safe_min = servo->min_pulse_us - 100;
+    uint16_t safe_max = servo->max_pulse_us + 100;
+
+    if (pulse_width_us < safe_min)
+        pulse_width_us = safe_min;
+    if (pulse_width_us > safe_max)
+        pulse_width_us = safe_max;
+
+    // Update current angle approximation
+    servo->current_angle = ((float)(pulse_width_us - servo->min_pulse_us) /
+                            (float)(servo->max_pulse_us - servo->min_pulse_us)) *
+                           180.0f;
+
+    servo_set_microseconds(servo, pulse_width_us);
+}
+
+void servo_set_microseconds(Servo *servo, uint16_t us)
+{
+    if (!servo->is_attached)
+        return;
+
+    uint16_t duty = pulse_width_to_level(us);
+    pwm_set_chan_level(servo->pwm_slice, servo->pwm_channel, duty);
+
+    // Debug output
+    // printf("GPIO %d: %dμs -> duty %d\n", servo->gpio_pin, us, duty);
+}
+
+float servo_get_angle(Servo *servo)
+{
+    return servo->current_angle;
+}
+
+float servo_get_angle_rad(Servo *servo)
+{
+    return servo->current_angle * (M_PI / 180.0f);
+}
+
+bool servo_is_attached(Servo *servo)
+{
+    return servo->is_attached;
+}
+
+void servo_calibrate(Servo *servo, uint16_t min_us, uint16_t max_us, uint16_t neutral_us)
+{
+    servo->min_pulse_us = min_us;
+    servo->max_pulse_us = max_us;
+    servo->neutral_pulse_us = neutral_us;
+    printf("Servo recalibrated: %d-%d μs (neutral: %d)\n", min_us, max_us, neutral_us);
 }
